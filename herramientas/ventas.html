@@ -560,8 +560,9 @@ const VLV = (function () {
       if (r.tipoDoc !== 'RET' && r.tipoDoc !== 'NADA') { if (r.maquina) nMaq++; else nFL++; }
     });
     /* --- modo de cada serie de imprenta: preimpresa o forma libre (se detecta y se guarda para los meses siguientes) ---
-       Preimpresa: el N° de documento y el N° de control vienen impresos juntos, así que control − documento es constante.
-       Forma libre: el sistema numera el documento y el control lo trae el papel, sin relación fija. */
+       Preimpresa (como las de contingencia): N° de documento y N° de control ya vienen impresos, así que control − documento es constante.
+       Forma libre: el papel solo trae el N° de control; el N° de factura, NC o ND se asigna al imprimir, todo del mismo talonario,
+       así que los controles de distintos tipos se intercalan en una misma secuencia. */
     const stPrev0 = hist && hist.prev ? hist.prev.state : null;
     const modoPrevio = k => { const l = stPrev0 && stPrev0.fl && stPrev0.fl[k]; const x = l && l.find(e => e.modo); return x ? x.modo : null; };
     const modo = {}, offs = {};
@@ -581,6 +582,11 @@ const VLV = (function () {
     });
     const mezcla = new Set();
     ctrlOwner.forEach((k, ck) => { const [pre, n] = ck.split('#'); const o = ctrlOwner.get(pre + '#' + (+n + 1)); if (o && o !== k) { mezcla.add(k); mezcla.add(o); } });
+    // mismo talonario: los rangos de control de dos series se cruzan (en preimpresa cada tipo trae su propio bloque)
+    const rangos = {};
+    ctrlOwner.forEach((k, ck) => { const [pre, n] = ck.split('#'); const rk = k + '\u0001' + pre; const x = rangos[rk] = rangos[rk] || { k, pre, min: +n, max: +n }; x.min = Math.min(x.min, +n); x.max = Math.max(x.max, +n); });
+    const lr = Object.values(rangos);
+    lr.forEach((a, i) => lr.slice(i + 1).forEach(b => { if (a.pre === b.pre && a.k !== b.k && a.min <= b.max && b.min <= a.max) { mezcla.add(a.k); mezcla.add(b.k); } }));
     const cfgModo = opts.tipo === 'FP' ? 'FP' : (opts.tipo === 'FL' || opts.tipo === 'MIX') ? 'FL' : null;
     Object.entries(offs).forEach(([k, l]) => {
       if (mezcla.has(k)) { modo[k] = 'FL'; return; }
