@@ -112,6 +112,14 @@ tr:last-child td{border-bottom:0}
 .spin{display:inline-block;width:12px;height:12px;border:2px solid var(--line);border-top-color:var(--accent);border-radius:50%;animation:sp 0.8s linear infinite}
 @keyframes sp{to{transform:rotate(360deg)}}
 @media (prefers-reduced-motion: reduce){.spin{animation:none}}
+.ini-tbl td{vertical-align:middle}
+.ini-tbl input[type=text]{width:9.5em;font-family:var(--f-mono)}
+.ini-tbl .chkl{display:inline-flex;gap:6px;align-items:center;font-size:12px;color:var(--muted);white-space:nowrap}
+.ini-tbl tr.sec td{background:var(--sunk);font-weight:700;font-size:12px}
+.ini-tbl .bad{color:var(--err);font-size:12px}
+.ini-head{display:flex;flex-direction:column;gap:6px}
+.ini-add{display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end}
+.ini-add .field{flex:1 1 160px}
 .newemp{display:flex;flex-direction:column;gap:8px;background:var(--sunk);border:1px solid var(--line);border-radius:8px;padding:10px}
 </style>
 
@@ -194,10 +202,11 @@ tr:last-child td{border-bottom:0}
       </div>
       <div class="panel verdict" id="verdict"></div>
       <div class="kpis" id="kpis"></div>
+      <div class="panel" id="iniPanel" hidden></div>
       <div class="panel">
         <div class="sectionhead">
           <h2>Correlativos</h2>
-          <span class="note" id="contNote"></span>
+          <div class="row"><span class="note" id="contNote"></span><button class="btn small" id="btnIni" type="button" hidden>Documentos iniciales</button></div>
         </div>
         <div class="tablewrap"><table id="seriesTbl"></table></div>
       </div>
@@ -224,11 +233,12 @@ tr:last-child td{border-bottom:0}
       <div class="panel">
         <h2>Qué revisa el validador</h2>
         <ul class="checks">
-          <li><b>Correlativos</b>Facturas, notas de débito y crédito por serie; saltos, duplicados, orden de fechas y continuidad con el período anterior.</li>
-          <li><b>N° de control</b>Secuencia por rango de imprenta y relación constante entre N° de documento y N° de control (estricta en forma preimpresa).</li>
+          <li><b>Correlativos</b>Cada sede, máquina fiscal, serie y tipo de documento lleva su propio correlativo: saltos, duplicados, orden de fechas y continuidad con el período anterior o el documento inicial.</li>
+          <li><b>N° de control</b>Único para todos los tipos de documento y sedes: no se puede repetir; los saltos se permiten y se muestran como observación.</li>
           <li><b>Máquina fiscal</b>Rangos de facturas por serial, solapes, reportes Z consecutivos por máquina y día.</li>
           <li><b>Cálculos</b>Total = exento + base + IVA, IVA = base × alícuota, alícuotas permitidas, cuadre contra la fila de totales.</li>
-          <li><b>RIF y contribuyentes</b>Formato y dígito verificador del RIF; jurídicas en columna de no contribuyente.</li>
+          <li><b>Documentos iniciales</b>Con el primer libro de cada empresa propone el último número anterior de cada sede, máquina fiscal, serie y tipo (incluidas NC y ND aunque no aparezcan) para confirmarlo.</li>
+          <li><b>RIF y contribuyentes</b>Jurídicas con RIF (letra + 9 dígitos) y dígito verificador; naturales con RIF, cédula o pasaporte de 7 u 8 dígitos; jurídicas en columna de no contribuyente.</li>
           <li><b>Retenciones</b>Comprobante de 14 dígitos, período y fecha, 75 % o 100 % del IVA, duplicados y comprobantes ya declarados.</li>
         </ul>
       </div>
@@ -347,14 +357,18 @@ const VLV = (function () {
   // "00008536- 00008541": varias facturas unidas en una línea (ventas a personas naturales por máquina fiscal)
   const isRange = t => { const rg = parseRange(t); return !!(rg && rg.to > rg.from && /[-–]/.test(s(t))); };
 
-  // RIF venezolano
+  // RIF venezolano. Personas jurídicas (J, G, C): siempre RIF = letra + 9 dígitos.
+  // Personas naturales (V, E, P): RIF de 9 dígitos, o cédula / pasaporte de 7 u 8 dígitos.
   const LETRA = { V: 1, E: 2, J: 3, P: 4, G: 5, C: 3 };
   function checkRif(raw) {
     const t = s(raw).toUpperCase().replace(/[\s\-.]/g, '');
     if (!t) return { ok: false, empty: true };
+    if (/^\d{7,8}$/.test(t)) return { ok: true, letra: 'V', norm: 'V' + t, cedula: true, sinLetra: true };
     const m = t.match(/^([VEJPGC])(\d+)$/);
     if (!m) return { ok: false, msg: 'formato inválido (debe ser letra V/E/J/P/G/C seguida de dígitos)' };
     const L = m[1], d = m[2];
+    const jur = L === 'J' || L === 'G' || L === 'C';
+    if (jur && d.length !== 9) return { ok: false, letra: L, msg: 'una persona jurídica debe tener RIF: letra ' + L + ' + 9 dígitos (tiene ' + d.length + ')' };
     if (d.length === 9) {
       const w = [3, 2, 7, 6, 5, 4, 3, 2];
       let sum = LETRA[L] * 4;
@@ -363,9 +377,11 @@ const VLV = (function () {
       if (dv !== +d[8]) return { ok: true, warnDv: true, letra: L, norm: t, msg: 'el dígito verificador no coincide (esperado ' + dv + ')' };
       return { ok: true, letra: L, norm: t };
     }
-    if ((L === 'V' || L === 'E') && d.length >= 6 && d.length <= 8) return { ok: true, letra: L, norm: t, cedula: true };
-    return { ok: false, msg: 'longitud inválida (' + d.length + ' dígitos)' };
+    if ((L === 'V' || L === 'E' || L === 'P') && (d.length === 7 || d.length === 8)) return { ok: true, letra: L, norm: t, cedula: true };
+    return { ok: false, letra: L, msg: 'longitud inválida (' + d.length + ' dígitos): el RIF lleva 9 dígitos y la cédula o pasaporte de persona natural 7 u 8' };
   }
+  // Razón social que parece de persona jurídica (C.A., S.A., S.R.L., etc.)
+  const pareceJuridica = n => /(^|[\s,.])(C\.?\s?A|S\.?\s?A|S\.?\s?R\.?\s?L|S\.?\s?C|C\.?\s?P\.?\s?A|F\.?\s?P)\.?\s*$|COMPA[ÑN][IÍ]A AN[OÓ]NIMA|SOCIEDAD AN[OÓ]NIMA|\bFUNDACI[OÓ]N\b|\bASOCIACI[OÓ]N CIVIL\b|\bCOOPERATIVA\b/i.test(s(n));
 
   /* ---------- lectura ---------- */
   const SYN = {
@@ -532,6 +548,7 @@ const VLV = (function () {
       r.tipoDoc = r.factura ? 'FAC' : r.nd ? 'ND' : r.nc ? 'NC' : (r.afectada && (r.comprobante || r.retenido)) ? 'RET' : 'NADA';
       r.num = r.factura || r.nd || r.nc || '';
       r.maquina = isSerial(r.serie) || (s(r.serie).length >= 6 && /\d{4,}/.test(s(r.serie)) && /resumen/i.test(r.nombre));
+      r.sede = s(r.serie).toUpperCase().replace(/\s+/g, ' ') || 'ÚNICA';
       r.anulada = /anulad/i.test(r.nombre);
       r.resumen = /resumen/i.test(r.nombre);
       r.cAny = [r.c_total, r.c_exento, r.c_base, r.c_iva, r.c_base2, r.c_iva2].some(v => Math.abs(v) > 0.000001);
@@ -580,9 +597,12 @@ const VLV = (function () {
         if (rif.empty) { if (r.cAny) add('error', 'RIF', 'Venta a contribuyente sin RIF del comprador.', r); }
         else if (!rif.ok) add('error', 'RIF', 'RIF "' + r.rif + '": ' + rif.msg + '.', r);
         else if (rif.warnDv) add('warn', 'RIF', 'RIF ' + r.rif + ': ' + rif.msg + '.', r);
+        else if (rif.cedula && pareceJuridica(r.nombre)) add('error', 'RIF', '"' + r.nombre + '" parece persona jurídica y está identificada con ' + r.rif + ' (cédula). Las ventas a personas jurídicas deben llevar RIF: letra + 9 dígitos.', r);
+        else if (rif.sinLetra) add('warn', 'RIF', 'Cédula ' + r.rif + ' sin la letra V o E.', r);
         if (!r.nombre) add('error', 'Identificación', 'Falta el nombre o razón social del comprador.', r);
       }
       if (r.nAny && rif.ok && (rif.letra === 'J' || rif.letra === 'G') && r.tipoDoc !== 'RET') add('warn', 'Contribuyente', 'Persona jurídica (' + r.rif + ') registrada en la columna de no contribuyentes.', r);
+      if (r.cAny && rif.cedula && !r.anulada && !r.resumen && r.tipoDoc !== 'RET') add('warn', 'Contribuyente', 'Venta registrada como contribuyente con cédula ' + r.rif + '; los contribuyentes se identifican con RIF (letra + 9 dígitos).', r);
       if (r.cAny && r.nAny) add('warn', 'Contribuyente', 'La fila tiene montos en contribuyente y no contribuyente a la vez.', r);
       if (r.resumen && !r.maquina) add('warn', 'Máquina fiscal', '"Resumen del día" registrado sin serial de máquina fiscal.', r);
 
@@ -692,10 +712,26 @@ const VLV = (function () {
     const series = []; // resumen para la UI
     const newState = { fl: {}, mf: {} };
     const prevState = hist && hist.prev ? hist.prev.state : null;
+    const usedPrev = new Set();
     const tipoNombre = { FAC: 'Facturas', ND: 'Notas de débito', NC: 'Notas de crédito', CTRL: 'N° de control' };
 
-    function checkSeq(items, keyBase, label, kind, strictDate) {
+    // Busca el antecedente (período anterior o documento inicial confirmado) de una serie
+    function findPrev(kind, key, first) {
+      if (!prevState) return { list: [], match: null };
+      const st = kind === 'mf' ? prevState.mf : prevState.fl;
+      let k = key, list = st[key] || [];
+      if (!list.length) { const any = key.replace(/\|[^|]*$/, '|*'); if (kind === 'fl' && st[any]) { k = any; list = st[any]; } }
+      // el control es único para todos los documentos y sedes y avanza por rangos: solo se compara con el rango que continúa
+      const near = /^CTRL/.test(key) ? (p => first - p.last >= 0 && first - p.last <= cfg.maxGap) : (p => first - p.last <= cfg.maxGap && first - p.last > -cfg.maxGap * 2);
+      let match = list.find(near) || null;
+      if (!match && list.length === 1 && list[0].ini && !/^CTRL/.test(key)) match = list[0]; // inicial confirmado: se compara siempre
+      if (match) usedPrev.add(kind + ':' + k);
+      return { list, match };
+    }
+
+    function checkSeq(items, keyBase, label, kind, strictDate, meta) {
       // items: [{n, w, prefix, r}]
+      const isCtrl = /^CTRL/.test(keyBase);
       items.sort((a, b) => a.n - b.n || a.r.rowNum - b.r.rowNum);
       // agrupar en rangos (clusters)
       const clusters = []; let cur = null;
@@ -713,34 +749,37 @@ const VLV = (function () {
           else if (b.n > a.n + 1) {
             const m = missingList(a.n + 1, b.n - 1, 2000);
             miss.push(...m);
-            add('error', 'Correlativos', label + ': salto de correlativo entre ' + fmt(a.n) + ' y ' + fmt(b.n) + ' (faltan ' + (b.n - a.n - 1) + ': ' + compress(m).slice(0, 8).map(x => typeof x === 'number' ? fmt(x) : x.split('–').map(Number).map(fmt).join('–')).join(', ') + (compress(m).length > 8 ? '…' : '') + ').', b.r, fmt(b.n));
+            const lst = compress(m).slice(0, 8).map(x => typeof x === 'number' ? fmt(x) : x.split('–').map(Number).map(fmt).join('–')).join(', ') + (compress(m).length > 8 ? '…' : '');
+            if (isCtrl) add('info', 'N° de control', 'Salto en el N° de control entre ' + fmt(a.n) + ' y ' + fmt(b.n) + ' (' + (b.n - a.n - 1) + ' sin usar en este libro: ' + lst + '). El control es único para todos los tipos de documento y sedes, así que puede haberse usado en otro documento; verifique.', b.r, fmt(b.n));
+            else add('error', 'Correlativos', label + ': salto de correlativo entre ' + fmt(a.n) + ' y ' + fmt(b.n) + ' (faltan ' + (b.n - a.n - 1) + ': ' + lst + ').', b.r, fmt(b.n));
           }
           if (b.n > a.n && b.r.fecha < a.r.fecha && strictDate) add('warn', 'Correlativos', label + ': ' + fmt(b.n) + ' tiene fecha ' + fmtD(b.r.fecha) + ', anterior a ' + fmt(a.n) + ' (' + fmtD(a.r.fecha) + ').', b.r, fmt(b.n));
         }
-        dups.forEach(d => add('error', 'Correlativos', label + ': número ' + fmt(d.n) + ' repetido en el libro.', d.r, fmt(d.n)));
-        // continuidad con el período anterior
+        dups.forEach(d => add('error', isCtrl ? 'N° de control' : 'Correlativos', isCtrl ? 'N° de control ' + fmt(d.n) + ' repetido: el control es único para todos los documentos y sedes.' : label + ': número ' + fmt(d.n) + ' repetido en el libro.', d.r, fmt(d.n)));
+        // continuidad con el período anterior o con el documento inicial
         const key = keyBase + '|' + pre;
         let cont = null;
-        if (prevState) {
-          const prevC = ((kind === 'mf' ? prevState.mf : prevState.fl)[key] || []);
-          const match = prevC.find(p => c.first - p.last <= cfg.maxGap && c.first - p.last > -cfg.maxGap * 2);
-          if (match) {
-            const pf = (match.prefix || '') + pad(match.last, match.w);
-            if (c.first === match.last + 1) cont = { ok: true, prev: pf };
-            else if (c.first > match.last + 1) {
-              cont = { ok: false, prev: pf };
-              add('error', 'Continuidad', label + ': el período anterior terminó en ' + fmt(match.last) + ' y este libro empieza en ' + fmt(c.first) + ' (faltan ' + (c.first - match.last - 1) + ').', c.items[0].r, fmt(c.first));
-            } else {
-              cont = { ok: false, prev: pf, overlap: true };
-              add('error', 'Continuidad', label + ': este libro empieza en ' + fmt(c.first) + ', número ya usado en el período anterior (terminó en ' + fmt(match.last) + ').', c.items[0].r, fmt(c.first));
-            }
-          } else cont = { none: prevC.length > 0, prevAny: prevC.map(p => fmt(p.last)) };
-        }
+        const pv = findPrev(kind, key, c.first);
+        if (pv.match) {
+          const match = pv.match;
+          const pf = match.last === 0 ? 'inicio' : (match.prefix && match.prefix !== '*' ? match.prefix : pre) + pad(match.last, match.w || w);
+          const src = match.ini ? 'el documento inicial confirmado' : 'el período anterior';
+          if (c.first === match.last + 1) cont = { ok: true, prev: pf, ini: !!match.ini };
+          else if (c.first > match.last + 1) {
+            cont = { ok: false, prev: pf, ini: !!match.ini };
+            if (isCtrl) add('info', 'N° de control', 'El último N° de control según ' + src + ' es ' + pf + ' y este rango empieza en ' + fmt(c.first) + '. Se permite el salto porque el control es único para todos los documentos y sedes.', c.items[0].r, fmt(c.first));
+            else if (match.last === 0) add('error', 'Continuidad', label + ': se indicó que no había documentos anteriores (inicia en 1), pero este libro empieza en ' + fmt(c.first) + '. Revise el documento inicial.', c.items[0].r, fmt(c.first));
+            else add('error', 'Continuidad', label + ': ' + (match.ini ? 'el documento inicial confirmado es ' : 'el período anterior terminó en ') + fmt(match.last) + ' y este libro empieza en ' + fmt(c.first) + ' (faltan ' + (c.first - match.last - 1) + ').', c.items[0].r, fmt(c.first));
+          } else {
+            cont = { ok: false, prev: pf, overlap: true, ini: !!match.ini };
+            add('error', isCtrl ? 'N° de control' : 'Continuidad', label + ': este libro empieza en ' + fmt(c.first) + ', número ya usado ' + (match.ini ? 'según el documento inicial confirmado (' + fmt(match.last) + ').' : 'en el período anterior (terminó en ' + fmt(match.last) + ').'), c.items[0].r, fmt(c.first));
+          }
+        } else if (c.first === 1 && !isCtrl) cont = { ok: true, prev: 'inicio', first1: true };
+        else if (prevState) cont = { none: true, prevAny: pv.list.map(p => fmt(p.last)) };
         const st = (kind === 'mf' ? newState.mf : newState.fl);
         (st[key] = st[key] || []).push({ first: c.first, last: c.last, w, prefix: pre, lastDate: fmtD(c.items[c.items.length - 1].r.fecha) });
-        series.push({ kind, label: label + (clusters.length > 1 ? ' · rango ' + (ci + 1) : ''), key, from: fmt(c.first), to: fmt(c.last), count: c.items.length, missing: miss.length, dups: dups.length, cont });
+        series.push(Object.assign({ kind: isCtrl ? 'ctrl' : kind, label: label + (clusters.length > 1 ? ' · rango ' + (ci + 1) : ''), key, from: fmt(c.first), to: fmt(c.last), firstN: c.first, w, prefix: pre, count: c.items.length, missing: miss.length, dups: dups.length, cont }, meta || {}));
       });
-      // series sin continuidad en este período (venían del anterior)
     }
 
     // forma libre / preimpresa
@@ -751,7 +790,7 @@ const VLV = (function () {
       const rg = isRange(r.num) ? parseRange(r.num) : null;
       const p = rg ? { n: rg.from, w: rg.w, prefix: (rg.prefix || '').replace(/\s/g, '') } : splitNum(r.num);
       if (!p) { add('error', 'Identificación', 'Número de documento "' + r.num + '" sin parte numérica.', r); return; }
-      const k = r.tipoDoc + '|' + (r.serie || 'Única') + '|' + p.prefix;
+      const k = r.tipoDoc + '|' + r.sede + '|' + p.prefix;
       const g = (flGroups[k] = flGroups[k] || []);
       for (let n = p.n; n <= (rg ? rg.to : p.n); n++) g.push({ n, w: p.w, prefix: p.prefix, r });
       const crg = isRange(r.control) ? parseRange(r.control) : null;
@@ -760,15 +799,15 @@ const VLV = (function () {
     });
     Object.keys(flGroups).sort().forEach(k => {
       const [t, serie] = k.split('|');
-      const lbl = tipoNombre[t] + (t === 'CTRL' ? '' : ' · serie ' + serie);
-      checkSeq(flGroups[k], t + '|' + serie, lbl, 'fl', t !== 'CTRL');
+      const lbl = tipoNombre[t] + (t === 'CTRL' ? '' : ' · ' + (serie === 'ÚNICA' || serie === 'UNICA' ? 'serie única' : 'serie ' + serie));
+      checkSeq(flGroups[k], t + '|' + serie, lbl, 'fl', t !== 'CTRL', { tipo: t, sede: serie });
     });
     // desfase N° documento ↔ N° control
     {
       const g = {};
       rows.filter(r => !r.maquina && ['FAC', 'ND', 'NC'].includes(r.tipoDoc)).forEach(r => {
         const a = splitNum(r.num), c = splitNum(r.control); if (!a || !c || isRange(r.num)) return;
-        const k = r.tipoDoc + '|' + r.serie + '|' + a.prefix + '|' + c.prefix;
+        const k = r.tipoDoc + '|' + r.sede + '|' + a.prefix + '|' + c.prefix;
         (g[k] = g[k] || []).push({ r, d: c.n - a.n, n: a.n });
       });
       Object.values(g).forEach(list => {
@@ -776,15 +815,34 @@ const VLV = (function () {
         let run = 0, cur = null;
         list.forEach(it => {
           if (cur === null || it.d === cur) { run++; cur = it.d; return; }
-          if (run >= 3) add(tipo === 'FP' ? 'error' : 'warn', 'N° de control', 'Cambia la relación entre N° de documento y N° de control (desfase ' + cur + ' → ' + it.d + '). En formatos ' + (tipo === 'FP' ? 'preimpresos' : 'de imprenta') + ' esto suele indicar un control saltado o mal asignado.', it.r);
+          if (run >= 3) add(tipo === 'FP' ? 'error' : 'info', 'N° de control', 'Cambia la relación entre N° de documento y N° de control (desfase ' + cur + ' → ' + it.d + '). ' + (tipo === 'FP' ? 'En formatos preimpresos esto suele indicar un control saltado o mal asignado.' : 'El N° de control es único para todos los documentos y sedes, así que puede deberse a documentos de otro tipo o sede.'), it.r);
           cur = it.d; run = 1;
         });
       });
     }
 
+    // continuidad de máquina fiscal (documentos y reportes Z) contra el período anterior o el inicial confirmado
+    function contMF(key, first, label, fmt, r, doc) {
+      const list = prevState && prevState.mf[key];
+      if (list && list.length) {
+        usedPrev.add('mf:' + key);
+        const p = list[0], pf = p.last === 0 ? 'inicio' : fmt(p.last);
+        const src = p.ini ? 'el documento inicial confirmado es ' : 'el período anterior terminó en ';
+        if (first === p.last + 1) return { ok: true, prev: pf, ini: !!p.ini };
+        if (first > p.last + 1) {
+          add('error', 'Continuidad', label + ': ' + (p.last === 0 ? 'se indicó que no había documentos anteriores (inicia en 1), pero este libro empieza en ' + fmt(first) + '. Revise el documento inicial.' : src + fmt(p.last) + ' y este libro empieza en ' + fmt(first) + ' (faltan ' + (first - p.last - 1) + ').'), r, doc);
+          return { ok: false, prev: pf, ini: !!p.ini };
+        }
+        add('error', 'Continuidad', label + ': empieza en ' + fmt(first) + ', número ya usado ' + (p.ini ? 'según el documento inicial confirmado (' + fmt(p.last) + ').' : 'en el período anterior (terminó en ' + fmt(p.last) + ').'), r, doc);
+        return { ok: false, prev: pf, overlap: true, ini: !!p.ini };
+      }
+      if (first === 1) return { ok: true, prev: 'inicio', first1: true };
+      return prevState ? { none: true, prevAny: [] } : null;
+    }
+
     // máquina fiscal
     const mfBySerial = {};
-    rows.forEach(r => { if (r.maquina && r.tipoDoc !== 'RET' && r.tipoDoc !== 'NADA') (mfBySerial[r.serie] = mfBySerial[r.serie] || []).push(r); });
+    rows.forEach(r => { if (r.maquina && r.tipoDoc !== 'RET' && r.tipoDoc !== 'NADA') (mfBySerial[r.sede] = mfBySerial[r.sede] || []).push(r); });
     const zInfo = [];
     Object.keys(mfBySerial).sort().forEach(serial => {
       const list = mfBySerial[serial];
@@ -809,17 +867,10 @@ const VLV = (function () {
           if (b.r.fecha < a.r.fecha) add('warn', 'Correlativos', 'Máquina ' + serial + ': ' + b.r.num + ' tiene fecha anterior a ' + a.r.num + '.', b.r);
         }
         const key = 'MF-' + t + '|' + serial;
-        let cont = null;
         const first = ranges[0].from, last = Math.max(...ranges.map(x => x.to));
-        if (prevState && prevState.mf[key]) {
-          const p = prevState.mf[key][0];
-          const pf = fmt(p.last);
-          if (first === p.last + 1) cont = { ok: true, prev: pf };
-          else if (first > p.last + 1) { cont = { ok: false, prev: pf }; add('error', 'Continuidad', 'Máquina ' + serial + ' · ' + tipoNombre[t] + ': el período anterior terminó en ' + fmt(p.last) + ' y este empieza en ' + fmt(first) + ' (faltan ' + (first - p.last - 1) + ').', ranges[0].r); }
-          else { cont = { ok: false, prev: pf, overlap: true }; add('error', 'Continuidad', 'Máquina ' + serial + ' · ' + tipoNombre[t] + ': empieza en ' + fmt(first) + ', número ya usado en el período anterior (terminó en ' + fmt(p.last) + ').', ranges[0].r); }
-        } else if (prevState) cont = { none: true, prevAny: [] };
+        const cont = contMF(key, first, 'Máquina ' + serial + ' · ' + tipoNombre[t], fmt, ranges[0].r, fmt(first));
         newState.mf[key] = [{ first, last, w, prefix: pre, lastDate: fmtD(ranges[ranges.length - 1].r.fecha) }];
-        series.push({ kind: 'mf', label: 'Máquina ' + serial + ' · ' + tipoNombre[t], key, from: fmt(first), to: fmt(last), count: cnt, missing: miss, dups, cont });
+        series.push({ kind: 'mf', label: 'Máquina ' + serial + ' · ' + tipoNombre[t], key, from: fmt(first), to: fmt(last), firstN: first, w, prefix: pre, tipo: t, sede: serial, count: cnt, missing: miss, dups, cont });
       });
       // reportes Z
       const zs = new Map(); // n -> {dates:Set, rows}
@@ -836,24 +887,19 @@ const VLV = (function () {
       const byDate = {};
       list.forEach(r => { const d = fmtD(r.fecha); (byDate[d] = byDate[d] || new Set()).add(r.control); });
       Object.entries(byDate).forEach(([d, set]) => { if (set.size > 1) add('info', 'Reportes Z', 'Máquina ' + serial + ': el ' + d + ' tiene varios reportes Z (' + [...set].join(', ') + ').', null, serial); });
-      let zcont = null;
       const zkey = 'Z|' + serial;
-      if (prevState && prevState.mf[zkey]) {
-        const p = prevState.mf[zkey][0];
-        if (zn[0] === p.last + 1) zcont = { ok: true, prev: zf(p.last) };
-        else { zcont = { ok: false, prev: zf(p.last), overlap: zn[0] <= p.last }; add('error', 'Continuidad', 'Máquina ' + serial + ': el último reporte Z del período anterior fue ' + zf(p.last) + ' y este libro empieza en ' + zf(zn[0]) + '.', zs.get(zn[0]).r, 'Z ' + zf(zn[0])); }
-      } else if (prevState) zcont = { none: true, prevAny: [] };
+      const zcont = contMF(zkey, zn[0], 'Máquina ' + serial + ' · Reportes Z', zf, zs.get(zn[0]).r, 'Z ' + zf(zn[0]));
       newState.mf[zkey] = [{ first: zn[0], last: zn[zn.length - 1], w: zw, prefix: '' }];
-      series.push({ kind: 'z', label: 'Máquina ' + serial + ' · Reportes Z', key: zkey, from: zf(zn[0]), to: zf(zn[zn.length - 1]), count: zn.length, missing: zMiss, dups: 0, cont: zcont, days: Object.keys(byDate).length });
+      series.push({ kind: 'z', label: 'Máquina ' + serial + ' · Reportes Z', key: zkey, from: zf(zn[0]), to: zf(zn[zn.length - 1]), firstN: zn[0], w: zw, prefix: '', tipo: 'Z', sede: serial, count: zn.length, missing: zMiss, dups: 0, cont: zcont, days: Object.keys(byDate).length });
     });
 
     // series del período anterior que no aparecen en este
     if (prevState) {
       const seen = new Set(series.map(x => x.key));
       ['fl', 'mf'].forEach(kind => Object.keys(prevState[kind] || {}).forEach(k => {
-        if (!seen.has(k) && !/^CTRL/.test(k)) {
+        if (!seen.has(k) && !/^CTRL/.test(k) && !usedPrev.has(kind + ':' + k)) {
           const p = prevState[kind][k]; const last = p[p.length - 1];
-          F.push({ sev: 'info', cat: 'Continuidad', msg: 'La serie ' + k.replace(/\|/g, ' · ').replace('MF-', 'Máquina ').replace(/^FAC/, 'Facturas').replace(/^NC/, 'Notas de crédito').replace(/^ND/, 'Notas de débito') + ' tuvo movimiento en el período anterior (hasta ' + (last.prefix || '') + pad(last.last, last.w) + ') y no aparece en este libro.', row: null, doc: '', fecha: '' });
+          if (!p.some(x => x.ini)) F.push({ sev: 'info', cat: 'Continuidad', msg: 'La serie ' + k.replace(/\|/g, ' · ').replace('MF-', 'Máquina ').replace(/^FAC/, 'Facturas').replace(/^NC/, 'Notas de crédito').replace(/^ND/, 'Notas de débito') + ' tuvo movimiento en el período anterior (hasta ' + (last.prefix || '') + pad(last.last, last.w) + ') y no aparece en este libro.', row: null, doc: '', fecha: '' });
           // arrastrar el estado para el siguiente período
           if (kind === 'fl') newState.fl[k] = p; else newState.mf[k] = p;
         }
@@ -915,6 +961,37 @@ const VLV = (function () {
     return { index, retIndex };
   }
 
+  /* --- documentos iniciales: se convierten en un "período anterior" para la continuidad --- */
+  // item: {id, st:'fl'|'mf', key, ultimo (número, 0 = inicia en 1), w, prefix}
+  function iniToState(items) {
+    const st = { fl: {}, mf: {} };
+    (items || []).forEach(it => {
+      if (it.ultimo === null || it.ultimo === undefined || it.ultimo === '' || isNaN(+it.ultimo)) return;
+      const o = st[it.st === 'mf' ? 'mf' : 'fl'];
+      (o[it.key] = o[it.key] || []).push({ first: +it.ultimo, last: +it.ultimo, w: it.w || 0, prefix: it.prefix || '', ini: true });
+    });
+    return st;
+  }
+  // une el estado del período anterior con los iniciales de las series que no tienen antecedente
+  function mergeState(prev, ini) {
+    const out = { fl: Object.assign({}, prev ? prev.fl : {}), mf: Object.assign({}, prev ? prev.mf : {}) };
+    if (ini) ['fl', 'mf'].forEach(k => Object.keys(ini[k]).forEach(key => {
+      if (out[k][key] && out[k][key].length) return;
+      if (k === 'fl' && /\|\*$/.test(key)) { const base = key.slice(0, -1); if (Object.keys(out.fl).some(x => x.startsWith(base) && !/\*$/.test(x))) return; }
+      out[k][key] = ini[k][key];
+    }));
+    return out;
+  }
+  // claves guardadas con mayúsculas/minúsculas distintas ("Unica" / "UNICA") se unifican
+  function normState(st) {
+    const out = { fl: {}, mf: {} };
+    ['fl', 'mf'].forEach(k => Object.entries((st && st[k]) || {}).forEach(([key, v]) => {
+      const parts = key.split('|'); if (parts.length >= 2) parts[1] = parts[1].toUpperCase().replace(/\s+/g, ' ') || 'ÚNICA';
+      const nk = parts.join('|'); out[k][nk] = (out[k][nk] || []).concat(v);
+    }));
+    return out;
+  }
+
   function docLabel(r) {
     if (r.tipoDoc === 'RET') return 'Ret. s/ ' + r.afectada;
     const t = r.factura ? 'Fact. ' : r.nd ? 'ND ' : r.nc ? 'NC ' : '';
@@ -922,7 +999,7 @@ const VLV = (function () {
   }
   function fmtN(n) { return (n || 0).toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
 
-  return { FIELDS, DEFAULT_MAP, TIPOS, DEFAULT_CFG, readRows, validate, detectPeriod, makePeriod, periodFromKey, expectedPrev, buildIndex, loadIndex, checkRif, fmtN, fmtD, parseDate, normKey };
+  return { FIELDS, DEFAULT_MAP, TIPOS, DEFAULT_CFG, readRows, validate, detectPeriod, makePeriod, periodFromKey, expectedPrev, buildIndex, loadIndex, checkRif, fmtN, fmtD, parseDate, normKey, splitNum, iniToState, mergeState, normState };
 })();
 
 
@@ -1012,8 +1089,8 @@ $('empSel').addEventListener('change', async e=>{
   S.empId=e.target.value; try{localStorage.setItem('vlv:emp',S.empId);}catch(_){}
   const em=emp();
   $('tipoSel').value = em ? em.tipo : 'AUTO';
-  S.mapping = null; S.mapSource='';
-  await loadPeriodos(); runValidation(); renderHist();
+  S.mapping = null; S.mapSource=''; S.iniDraft={}; S.iniExtra=[]; S.iniEdit=false; S.iniLater=false;
+  await loadPeriodos(); runValidation(); renderHist(); renderIni();
 });
 $('btnNewEmp').addEventListener('click',()=>{ $('newEmp').hidden=!$('newEmp').hidden; if(!$('newEmp').hidden) $('neNombre').focus(); });
 $('neCancel').addEventListener('click',()=>{ $('newEmp').hidden=true; });
@@ -1079,7 +1156,7 @@ function readFile(f){
       // la hoja con más filas con fecha
       let best=null;
       wb.SheetNames.forEach(n=>{ const rows=XLSX.utils.sheet_to_json(wb.Sheets[n],{header:1,raw:true,defval:null,blankrows:false}); const score=rows.filter(r=>r&&r.some(c=>VLV.parseDate(c))).length; if(!best||score>best.score) best={rows,score,n}; });
-      S.rawRows=best.rows; S.file={name:f.name, sheet:best.n}; S.isExample=false; S.periodManual=false;
+      S.rawRows=best.rows; S.file={name:f.name, sheet:best.n}; S.isExample=false; S.periodManual=false; S.iniLater=false; S.iniDraft={};
       $('fileName').textContent=f.name; $('exBanner').hidden=true;
       reparse();
     }catch(err){ toast('No se pudo leer el archivo: '+(err.message||err)); }
@@ -1102,14 +1179,25 @@ async function loadPeriodos(){
   if(!S.empId) return;
   try{ S.periodos = await Store.listPeriodos(S.empId); }catch(e){ toast('No se pudo leer el histórico: '+(e.message||e.code)); }
 }
+// documentos iniciales confirmados de la empresa que aplican a este período
+function iniState(period){
+  const em=emp(); const items=(em&&em.iniciales&&em.iniciales.items)||[];
+  const ok=items.filter(it=>!it.periodo || !period || VLV.periodFromKey(it.periodo).start<=period.start);
+  return ok.length ? VLV.iniToState(ok) : null;
+}
 async function buildHistory(period){
   if(!S.empId || !period || S.isExample) return null;
   const prevs = S.periodos.filter(p=>p.periodKey!==period.key && VLV.periodFromKey(p.periodKey).start < period.start)
     .sort((a,b)=>VLV.periodFromKey(b.periodKey).start - VLV.periodFromKey(a.periodKey).start);
   const h={loaded:false,prev:null,index:new Map(),retIndex:new Map(),prevNote:null};
-  if(!prevs.length){ h.prevNote={sev:'info',msg:'No hay períodos anteriores guardados para esta empresa; la continuidad con el período anterior no se evaluó. Guarde este período para validar el siguiente.'}; return h; }
+  const ini=iniState(period);
+  if(!prevs.length){
+    if(ini){ h.prev={key:null,ini:true,state:VLV.mergeState(null,ini)}; h.prevNote={sev:'info',msg:'No hay períodos anteriores guardados para esta empresa; la continuidad se evaluó contra los documentos iniciales confirmados.'}; }
+    else h.prevNote={sev:'info',msg:'No hay períodos anteriores guardados ni documentos iniciales confirmados para esta empresa; la continuidad no se evaluó. Confirme los documentos iniciales.'};
+    return h;
+  }
   const prev=prevs[0];
-  h.prev={key:prev.periodKey,state:prev.state||{fl:{},mf:{}}};
+  h.prev={key:prev.periodKey,state:VLV.mergeState(VLV.normState(prev.state||{fl:{},mf:{}}), ini)};
   const pp=VLV.periodFromKey(prev.periodKey);
   if(pp.end >= period.start) h.prevNote={sev:'warn',msg:'El período guardado '+pp.label+' se superpone con '+period.label+'. Revise si mezcló libros mensuales y quincenales.'};
   else if(!VLV.expectedPrev(period).includes(prev.periodKey)) h.prevNote={sev:'warn',msg:'El último período guardado es '+pp.label+'; falta el período inmediato anterior en el histórico. La continuidad se comparó contra '+pp.label+'.'};
@@ -1132,11 +1220,19 @@ async function runValidation(){
   const tipo=$('tipoSel').value;
   S.res=VLV.validate(S.parsed,{tipo, period, cfg:S.cfg, history:hist});
   S.res.hist=hist;
+  {
+    const pend=iniPendientes();
+    if(pend.length){
+      const F=S.res.findings, i=F.findIndex(f=>f.sev!=='error');
+      F.splice(i<0?F.length:i,0,{sev:'warn',cat:'Documentos iniciales',msg:'Faltan '+pend.length+' documento'+(pend.length>1?'s':'')+' inicial'+(pend.length>1?'es':'')+' por confirmar ('+[...new Set(pend.map(x=>TIPO_DOC[x.tipo]+(x.tipo==='CTRL'?'':' · '+sedeLbl(x.st,x.sede,x.tipo))))].slice(0,6).join('; ')+(pend.length>6?'…':'')+'). La continuidad de esas series no se evaluó.',row:null,doc:'',fecha:''});
+    }
+  }
   if(tipo==='AUTO') $('tipoNote').textContent='Detectado en este libro: '+VLV.TIPOS[S.res.detected]+'.';
   else $('tipoNote').textContent = (em? 'Configurado para '+em.nombre+'. ':'') + 'Contenido del libro: '+VLV.TIPOS[S.res.detected].toLowerCase()+'.';
   $('perNote').textContent = S.periodManual ? 'Período fijado manualmente.' : 'Detectado por las fechas: '+(period?period.label:'—')+'.';
   S.shown=200; $('saveBox').innerHTML='';
   renderResults();
+  renderIni();
 }
 
 function renderResults(){
@@ -1163,13 +1259,14 @@ function renderResults(){
   // correlativos
   const contTxt = s => {
     if(!s.cont) return '<span class="cont none">'+(S.empId&&!S.isExample?'Sin período anterior':'Sin histórico')+'</span>';
-    if(s.cont.ok) return '<span class="cont ok">✓ sigue a '+esc(String(s.cont.prev))+'</span>';
+    if(s.cont.ok) return s.cont.prev==='inicio' ? '<span class="cont ok">✓ inicia en 1</span>' : '<span class="cont ok">✓ sigue a '+esc(String(s.cont.prev))+(s.cont.ini?' (inicial)':'')+'</span>';
+    if(s.kind==='ctrl' && !s.cont.overlap && s.cont.prev) return '<span class="cont none">salto permitido desde '+esc(String(s.cont.prev))+'</span>';
     if(s.cont.none) return '<span class="cont none">Sin antecedente</span>';
     return '<span class="cont bad">✗ '+(s.cont.overlap?'repite':'salto desde')+' '+esc(String(s.cont.prev))+'</span>';
   };
-  $('contNote').textContent = r.hist && r.hist.prev ? 'Continuidad contra '+VLV.periodFromKey(r.hist.prev.key).label : (S.empId && !S.isExample ? 'Sin período anterior guardado' : 'Seleccione una empresa para usar el histórico');
+  $('contNote').textContent = r.hist && r.hist.prev ? (r.hist.prev.key ? 'Continuidad contra '+VLV.periodFromKey(r.hist.prev.key).label : 'Continuidad contra los documentos iniciales') : (S.empId && !S.isExample ? 'Sin período anterior guardado' : 'Seleccione una empresa para usar el histórico');
   $('seriesTbl').innerHTML = r.series.length ? `<thead><tr><th>Serie</th><th class="num">Desde</th><th class="num">Hasta</th><th class="num">Cant.</th><th class="num">Faltan</th><th class="num">Repet.</th><th>Continuidad</th></tr></thead><tbody>`+
-    r.series.map(s=>`<tr><td>${esc(s.label)}</td><td class="num">${esc(s.from)}</td><td class="num">${esc(s.to)}</td><td class="num">${s.count.toLocaleString('es-VE')}</td><td class="num">${s.missing?'<span class="sev error">'+s.missing+'</span>':'<span class="muted">0</span>'}</td><td class="num">${s.dups?'<span class="sev error">'+s.dups+'</span>':'<span class="muted">0</span>'}</td><td>${contTxt(s)}</td></tr>`).join('')+'</tbody>'
+    r.series.map(s=>`<tr><td>${esc(s.label)}</td><td class="num">${esc(s.from)}</td><td class="num">${esc(s.to)}</td><td class="num">${s.count.toLocaleString('es-VE')}</td><td class="num">${s.missing?'<span class="sev '+(s.kind==='ctrl'?'info" title="Saltos de control permitidos':'error')+'">'+s.missing+'</span>':'<span class="muted">0</span>'}</td><td class="num">${s.dups?'<span class="sev error">'+s.dups+'</span>':'<span class="muted">0</span>'}</td><td>${contTxt(s)}</td></tr>`).join('')+'</tbody>'
     : '<tbody><tr><td class="empty">No hay documentos con número para evaluar.</td></tr></tbody>';
   // filtros
   $('cErr').textContent=c.error; $('cWarn').textContent=c.warn; $('cInfo').textContent=c.info;
@@ -1198,6 +1295,138 @@ $('catSel').addEventListener('change',e=>{ S.cat=e.target.value; S.shown=200; re
 let qT; $('q').addEventListener('input',e=>{ clearTimeout(qT); qT=setTimeout(()=>{ S.q=e.target.value; S.shown=200; renderFindings(); },180); });
 $('btnMore').addEventListener('click',()=>{ S.shown+=300; renderFindings(); });
 
+/* ================= DOCUMENTOS INICIALES ================= */
+// Con el primer libro de la empresa (o cuando aparece una sede, máquina, serie o rango de control nuevo) se pide confirmar
+// el último número usado antes del período. Se guardan en la empresa (nube) y sirven de "período anterior" para esas series.
+const TIPO_DOC={FAC:'Facturas',NC:'Notas de crédito',ND:'Notas de débito',Z:'Reportes Z',CTRL:'N° de control'};
+const ORDEN_TIPO={FAC:0,NC:1,ND:2,Z:3,CTRL:9};
+const sedeLbl=(st,sede,tipo)=> tipo==='CTRL' ? 'N° de control (único para todos los documentos y sedes)' : st==='mf' ? 'Máquina fiscal '+sede : (sede==='ÚNICA'||sede==='UNICA' ? 'Serie única' : 'Serie '+sede);
+const fmtNum=(pre,n,w)=>(pre&&pre!=='*'?pre:'')+String(n).padStart(w||0,'0');
+S.iniDraft={}; S.iniExtra=[]; S.iniEdit=false; S.iniLater=false; S.iniList=[];
+
+function iniPendientes(){
+  const r=S.res; if(!r||!S.empId||S.isExample) return [];
+  const prev=(r.hist&&r.hist.prev&&r.hist.prev.state)||{fl:{},mf:{}};
+  const out=[];
+  // series del libro sin antecedente (si empiezan en 1 no se pide número anterior)
+  r.series.forEach(s=>{
+    if(s.cont && (s.cont.ok || s.cont.prev)) return;
+    const st=(s.kind==='mf'||s.kind==='z')?'mf':'fl';
+    const tipo=s.kind==='ctrl'?'CTRL':s.tipo;
+    out.push({id:s.key+'@'+s.firstN, st, key:s.key, base:s.key, sede:s.kind==='ctrl'?'':s.sede, tipo, prefix:s.prefix, w:s.w, firstN:s.firstN, from:s.from, sug:s.firstN>1?fmtNum(s.prefix,s.firstN-1,s.w):''});
+  });
+  // obligatorios de cada sede o máquina aunque no aparezcan en el libro: facturas, NC y ND (y reportes Z en máquinas)
+  const sedes=new Map();
+  r.series.forEach(s=>{ if(s.kind==='fl'||s.kind==='mf') sedes.set(s.kind+'\u0001'+s.sede,{st:s.kind,sede:s.sede}); });
+  S.iniExtra.forEach(x=>sedes.set(x.st+'\u0001'+x.sede,x));
+  sedes.forEach(({st,sede})=>{
+    (st==='mf'?['FAC','NC','ND','Z']:['FAC','NC','ND']).forEach(tp=>{
+      if(r.series.some(s=>s.sede===sede && s.tipo===tp && (st==='mf'?(s.kind==='mf'||s.kind==='z'):s.kind==='fl'))) return;
+      const base=st==='mf'?(tp==='Z'?'Z|':'MF-'+tp+'|')+sede:tp+'|'+sede+'|';
+      const covered=st==='mf'?!!(prev.mf[base]&&prev.mf[base].length):Object.keys(prev.fl).some(k=>k.startsWith(base));
+      if(covered) return;
+      out.push({id:base+'@m', st, key:base, base, sede, tipo:tp, manual:true, prefix:'', w:0});
+    });
+  });
+  return out;
+}
+
+function renderIni(){
+  const box=$('iniPanel'), em=emp();
+  const saved=(em&&em.iniciales&&em.iniciales.items)||[];
+  const pend=iniPendientes();
+  S.iniPend=pend;
+  $('btnIni').hidden=!em;
+  $('btnIni').textContent=saved.length?'Documentos iniciales ('+saved.length+')':'Documentos iniciales';
+  const show=em && (S.iniEdit || (pend.length && !S.iniLater && S.res && !S.isExample));
+  if(!show){ box.hidden=true; box.innerHTML=''; return; }
+  const list=pend.slice();
+  if(S.iniEdit) saved.forEach(x=>{ if(!list.some(p=>p.id===x.id)) list.push({...x, savedItem:true}); });
+  list.sort((a,b)=>(a.tipo==='CTRL')-(b.tipo==='CTRL') || a.st.localeCompare(b.st) || String(a.sede).localeCompare(String(b.sede)) || ORDEN_TIPO[a.tipo]-ORDEN_TIPO[b.tipo] || (a.firstN||0)-(b.firstN||0));
+  S.iniList=list;
+  const per=S.res&&S.res.period?S.res.period.label:'el período';
+  const primero=!S.periodos.length && !saved.length;
+  const intro = S.iniEdit
+    ? 'Último número usado antes del primer período validado, por sede, máquina fiscal, serie y tipo de documento. Solo se usan en las series que no tienen un período anterior guardado.'
+    : primero
+      ? 'Es el primer libro de '+em.nombre+'. Confirme el último número usado antes de '+per+' en cada sede, máquina fiscal, serie y tipo de documento. Se sugiere el anterior al primero que trae el libro. Las notas de crédito y de débito se piden aunque no aparezcan: escriba el último número o marque «Inicia en 1» si todavía no se han emitido. Si una serie empieza en 1, no se pide número anterior.'
+      : 'Hay '+pend.length+' serie'+(pend.length>1?'s':'')+' sin antecedente (sede, máquina fiscal o serie nueva, tipo de documento sin movimiento o un rango nuevo de N° de control). Confirme el último número usado antes de '+per+'.';
+  let rows='', lastSec=null;
+  list.forEach(it=>{
+    const sec=sedeLbl(it.st,it.sede,it.tipo);
+    if(sec!==lastSec){ rows+=`<tr class="sec"><td colspan="5">${esc(sec)}</td></tr>`; lastSec=sec; }
+    const d=S.iniDraft[it.id];
+    let v, uno;
+    if(d){ v=d.v; uno=d.uno; }
+    else if(it.savedItem){ uno=+it.ultimo===0; v=uno?'':fmtNum(it.prefix,it.ultimo,it.w); }
+    else { v=it.sug||''; uno=false; }
+    const enLibro = it.from ? 'Primero en el libro: <span class="mono">'+esc(it.from)+'</span>' : (it.savedItem ? '<span class="muted">Guardado</span>' : '<span class="muted">No aparece en este libro</span>');
+    rows+=`<tr data-id="${esc(it.id)}"><td>${esc(it.tipo==='CTRL'?'Rango '+(it.from||fmtNum(it.prefix,it.ultimo,it.w)):TIPO_DOC[it.tipo])}${it.manual&&!it.savedItem?' <span class="sev warn">obligatorio</span>':''}</td><td>${enLibro}</td>
+      <td><input type="text" aria-label="Último número antes del período" value="${esc(v)}" placeholder="${esc(it.tipo==='Z'?'Ej.: 0761':'N° anterior')}" ${uno?'disabled':''}></td>
+      <td><label class="chkl"${it.tipo==='CTRL'?' hidden':''}><input type="checkbox" ${uno?'checked':''}> Inicia en 1 (sin anterior)</label>${it.savedItem?' <button class="linkbtn" type="button" data-quitar="1">Quitar</button>':''}</td><td class="bad"></td></tr>`;
+  });
+  box.hidden=false;
+  box.innerHTML=`<div class="ini-head"><div class="sectionhead"><h2>Documentos iniciales${S.iniEdit?' · '+esc(em.nombre):''}</h2>${pend.length&&!S.iniEdit?'<span class="sev warn">'+pend.length+' por confirmar</span>':''}</div><p class="note">${esc(intro)}</p></div>
+    ${list.length?`<div class="tablewrap"><table class="ini-tbl"><thead><tr><th>Documento</th><th>En el libro</th><th>Último N° antes del período</th><th></th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`:'<div class="empty">No hay documentos iniciales guardados. Cargue el primer libro de la empresa o agregue una sede o máquina.</div>'}
+    <details id="iniAddDet"><summary>Agregar sede o máquina fiscal</summary>
+      <div class="ini-add"><div class="field"><label for="iniSede">Serie de la sede o serial de la máquina</label><input type="text" id="iniSede" placeholder="Ej.: B o ZPA1234567"></div>
+      <div class="field"><label for="iniSt">Tipo</label><select id="iniSt"><option value="fl">Forma libre / preimpresa (serie)</option><option value="mf">Máquina fiscal</option></select></div>
+      <button class="btn small" type="button" id="iniAdd">Agregar</button></div>
+      <p class="note">Se piden sus facturas, notas de crédito y notas de débito (y reportes Z si es máquina fiscal).</p></details>
+    <div class="row"><button class="btn primary small" type="button" id="iniOk">Confirmar documentos iniciales</button><button class="btn small" type="button" id="iniNo">${S.iniEdit?'Cerrar':'Más tarde'}</button><span class="note" id="iniMsg"></span></div>`;
+  box.querySelectorAll('tr[data-id]').forEach(tr=>{
+    const id=tr.dataset.id, inp=tr.querySelector('input[type=text]'), cb=tr.querySelector('input[type=checkbox]');
+    const keep=()=>{ S.iniDraft[id]={v:inp.value, uno:cb.checked}; };
+    inp.addEventListener('input',keep);
+    cb.addEventListener('change',()=>{ inp.disabled=cb.checked; keep(); });
+    const q=tr.querySelector('[data-quitar]'); if(q) q.addEventListener('click',()=>{ tr.dataset.quitar=tr.dataset.quitar?'':'1'; tr.style.opacity=tr.dataset.quitar?'.45':''; q.textContent=tr.dataset.quitar?'Deshacer':'Quitar'; });
+  });
+  $('iniAdd').onclick=()=>{
+    const sede=$('iniSede').value.trim().toUpperCase().replace(/\s+/g,' '); const st=$('iniSt').value;
+    if(!sede){ $('iniSede').focus(); return; }
+    if(!S.iniExtra.some(x=>x.st===st&&x.sede===sede)) S.iniExtra.push({st,sede});
+    S.iniEdit=true; renderIni(); toast((st==='mf'?'Máquina ':'Sede ')+sede+' agregada: indique sus documentos iniciales');
+  };
+  $('iniNo').onclick=()=>{ if(S.iniEdit){ S.iniEdit=false; S.iniExtra=[]; } else S.iniLater=true; renderIni(); };
+  $('iniOk').onclick=confirmIni;
+}
+
+async function confirmIni(){
+  const em=emp(); if(!em) return;
+  const perKey=S.res&&S.res.period&&!S.isExample?S.res.period.key:null;
+  const items=[], quitar=new Set(); let bad=0;
+  $('iniPanel').querySelectorAll('tr[data-id]').forEach(tr=>{
+    const it=S.iniList.find(x=>x.id===tr.dataset.id); if(!it) return;
+    if(tr.dataset.quitar){ quitar.add(it.id); return; }
+    const msg=tr.querySelector('.bad'); msg.textContent='';
+    const v=tr.querySelector('input[type=text]').value.trim(), uno=tr.querySelector('input[type=checkbox]').checked;
+    let n=0, p=null;
+    if(uno){ if(it.firstN>1 && it.tipo!=='CTRL'){ msg.textContent='El libro empieza en '+it.from+': no puede iniciar en 1.'; bad++; return; } }
+    else {
+      if(!v){ msg.textContent='Escriba el número o marque «Inicia en 1».'; bad++; return; }
+      p=VLV.splitNum(v); if(!p){ msg.textContent='Número inválido.'; bad++; return; }
+      n=p.n;
+      if(it.firstN && n>=it.firstN){ msg.textContent='Debe ser menor que el primero del libro ('+it.from+').'; bad++; return; }
+    }
+    let key=it.key, prefix=it.prefix||'', w=it.w||(p?p.w:0);
+    if(it.manual && it.st==='fl'){ const base=it.base||it.key.replace(/\|[^|]*$/,'|'); if(n===0){ key=base+'*'; prefix='*'; } else { prefix=p.prefix; key=base+p.prefix; } }
+    items.push({id:it.id, st:it.st, key, base:it.base||it.key, sede:it.sede, tipo:it.tipo, prefix, w, ultimo:n, manual:!!it.manual, periodo:it.savedItem?(it.periodo||null):perKey, from:it.from||''});
+  });
+  if(bad){ $('iniMsg').textContent='Revise '+bad+' fila'+(bad>1?'s':'')+' marcada'+(bad>1?'s':'')+'.'; return; }
+  const prevItems=(em.iniciales&&em.iniciales.items)||[];
+  const ids=new Set(items.map(x=>x.id));
+  const merged=prevItems.filter(x=>!ids.has(x.id)&&!quitar.has(x.id)).concat(items);
+  const old=em.iniciales;
+  em.iniciales={actualizado:new Date().toISOString(), items:merged};
+  $('iniOk').disabled=true;
+  try{ await Store.saveEmpresa(em); }
+  catch(e){ em.iniciales=old; $('iniOk').disabled=false; $('iniMsg').textContent='No se pudo guardar: '+(e.message||e.code||'error'); return; }
+  S.iniDraft={}; S.iniExtra=[]; S.iniEdit=false; S.iniLater=false;
+  toast('Documentos iniciales guardados para '+em.nombre);
+  runValidation();
+}
+$('btnIni').addEventListener('click',()=>{ S.iniEdit=!S.iniEdit; if(!S.iniEdit) S.iniExtra=[]; renderIni(); if(S.iniEdit) $('iniPanel').scrollIntoView({behavior:'smooth',block:'start'}); });
+
 /* ================= COPIAR / EXPORTAR ================= */
 const LBL={error:'Error',warn:'Advertencia',info:'Observación'};
 $('btnCopy').addEventListener('click',()=>{
@@ -1218,7 +1447,7 @@ $('btnExport').addEventListener('click', async ()=>{
   const fs=XLSX.utils.aoa_to_sheet([['Nivel','Fila','Fecha','Documento','Categoría','Detalle']].concat(r.findings.map(f=>[LBL[f.sev],f.row||'',f.fecha,f.doc,f.cat,f.msg])));
   fs['!cols']=[{wch:12},{wch:6},{wch:11},{wch:18},{wch:18},{wch:110}];
   XLSX.utils.book_append_sheet(wb, fs, 'Hallazgos');
-  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['Serie','Desde','Hasta','Cantidad','Faltantes','Repetidos','Continuidad']].concat(r.series.map(s=>[s.label,s.from,s.to,s.count,s.missing,s.dups,!s.cont?'Sin histórico':s.cont.ok?'Sigue a '+s.cont.prev:s.cont.none?'Sin antecedente':(s.cont.overlap?'Repite ':'Salto desde ')+s.cont.prev]))), 'Correlativos');
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['Serie','Desde','Hasta','Cantidad','Faltantes','Repetidos','Continuidad']].concat(r.series.map(s=>[s.label,s.from,s.to,s.count,s.missing,s.dups,!s.cont?'Sin histórico':s.cont.ok?(s.cont.prev==='inicio'?'Inicia en 1':'Sigue a '+s.cont.prev+(s.cont.ini?' (inicial)':'')):s.cont.none?'Sin antecedente':(s.cont.overlap?'Repite ':'Salto desde ')+s.cont.prev]))), 'Correlativos');
   const data=XLSX.write(wb,{bookType:'xlsx',type:'array'});
   const name=('Validacion_LV_'+(em?em.nombre:'libro')+'_'+(r.period?r.period.key:'')).replace(/[^\wÁÉÍÓÚÑáéíóúñ\-]+/g,'_')+'.xlsx';
   try{ await S.downloads.save({filename:name, data:new Uint8Array(data)}); }catch(e){ if(e&&e.code!=='declined') toast('No se pudo exportar ('+(e.code||'error')+')'); }
